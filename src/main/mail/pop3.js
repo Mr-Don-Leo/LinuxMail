@@ -134,7 +134,7 @@ async function fetchAttachment(account, credentials, _mailbox, uid, index) {
     const parsed = await simpleParser(raw);
     const att = (parsed.attachments || [])[index];
     if (!att) throw new Error('Attachment not found');
-    return { filename: att.filename || `attachment-${index + 1}`, content: att.content };
+    return { filename: att.filename || null, content: att.content };
   } finally {
     await client.QUIT().catch(() => {});
   }
