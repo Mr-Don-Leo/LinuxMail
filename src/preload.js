@@ -31,7 +31,9 @@ contextBridge.exposeInMainWorld('mailApi', {
   setFlag: (accountId, mailbox, uid, flag, value) => call('mail:flag', accountId, mailbox, uid, flag, value),
   deleteMessage: (accountId, mailbox, uid) => call('mail:delete', accountId, mailbox, uid),
   emptyMailbox: (accountId, mailbox) => call('mail:emptyMailbox', accountId, mailbox),
-  saveAttachment: (accountId, mailbox, uid, index) => call('mail:saveAttachment', accountId, mailbox, uid, index),
+  saveAttachment: (accountId, mailbox, uid, index, name) => call('mail:saveAttachment', accountId, mailbox, uid, index, name),
+  openAttachment: (accountId, mailbox, uid, index, name) => call('mail:openAttachment', accountId, mailbox, uid, index, name),
+  saveImageData: (dataUrl, name) => call('mail:saveImageData', dataUrl, name),
   pickAttachments: () => call('mail:pickAttachments'),
   sendMessage: (accountId, message) => call('mail:send', accountId, message),
 
@@ -44,5 +46,6 @@ contextBridge.exposeInMainWorld('mailApi', {
 
   windowControl: (action) => call('window:control', action),
   appAction: (action) => call('app:action', action),
+  openExternal: (url) => call('app:openExternal', url),
   onWindowMaximized: (cb) => ipcRenderer.on('window:maximized', (_e, value) => cb(value))
 });

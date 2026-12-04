@@ -92,6 +92,15 @@ function registerIpcHandlers() {
     }
   });
 
+  // Opens with xdg-open, i.e. the user's preferred browser.
+  handle('app:openExternal', async (_e, url) => {
+    const parsed = new URL(String(url));
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Only web links can be opened');
+    }
+    await shell.openExternal(parsed.href);
+  });
+
   handle('accounts:list', () => store.listAccounts());
   handle('accounts:detect', (_e, email) => detectProvider(email));
 
@@ -181,16 +190,45 @@ function registerIpcHandlers() {
     cache.clearMailbox(accountId, mailbox);
   });
 
-  handle('mail:saveAttachment', async (event, accountId, mailbox, uid, index) => {
+  async function loadAttachment(accountId, mailbox, uid, index, name) {
     const account = store.getAccount(accountId);
     const att = await backendFor(account).fetchAttachment(account, store.getCredentials(accountId), mailbox, uid, index);
+    // The part's own filename wins; otherwise use the name the reader showed.
+    const filename = path.basename(String(att.filename || name || 'attachment'));
+    return { filename, content: att.content };
+  }
+
+  async function saveWithDialog(event, filename, content) {
     const win = BrowserWindow.fromWebContents(event.sender);
     const { canceled, filePath } = await dialog.showSaveDialog(win, {
-      defaultPath: path.basename(att.filename)
+      defaultPath: path.join(app.getPath('downloads'), path.basename(filename))
     });
     if (canceled || !filePath) return { saved: false };
-    fs.writeFileSync(filePath, att.content);
+    await fs.promises.writeFile(filePath, content);
     return { saved: true, path: filePath };
+  }
+
+  handle('mail:saveAttachment', async (event, accountId, mailbox, uid, index, name) => {
+    const att = await loadAttachment(accountId, mailbox, uid, index, name);
+    return saveWithDialog(event, att.filename, att.content);
+  });
+
+  // Opens an attachment in the default app for its type (image viewer,
+  // PDF reader, ...) from a private temp copy.
+  handle('mail:openAttachment', async (_e, accountId, mailbox, uid, index, name) => {
+    const att = await loadAttachment(accountId, mailbox, uid, index, name);
+    const dir = await fs.promises.mkdtemp(path.join(app.getPath('temp'), 'linuxmail-'));
+    const file = path.join(dir, att.filename);
+    await fs.promises.writeFile(file, att.content, { mode: 0o600 });
+    const error = await shell.openPath(file);
+    if (error) throw new Error(error);
+  });
+
+  // Saves an image shown in a message body (an embedded data: URI).
+  handle('mail:saveImageData', async (event, dataUrl, name) => {
+    const m = /^data:([\w.+-]+\/[\w.+-]+)(?:;[^,]*)?;base64,(.*)$/s.exec(String(dataUrl));
+    if (!m || !m[1].startsWith('image/')) throw new Error('This image cannot be saved');
+    return saveWithDialog(event, name || 'image', Buffer.from(m[2], 'base64'));
   });
 
   handle('contacts:list', () => contacts.listContacts());

@@ -480,33 +480,106 @@ function showMessage(msg, msgSummary) {
   $('msg-date').textContent = msg.date ? new Date(msg.date).toLocaleString() : '';
   $('btn-flag').textContent = state.selected.flagged ? 'Unflag' : 'Flag';
 
-  const attBar = $('attachment-bar');
-  attBar.textContent = '';
-  attBar.hidden = msg.attachments.length === 0;
-  for (const att of msg.attachments) {
-    const chip = document.createElement('button');
-    chip.className = 'attachment-chip';
-    chip.type = 'button';
-    chip.innerHTML = Icons.svg('paperclip', 12) +
-      ' <span>' + escapeHtml(att.filename) + (att.size ? ' (' + formatSize(att.size) + ')' : '') + '</span>';
-    chip.addEventListener('click', async () => {
-      try {
-        const res = await mailApi.saveAttachment(
-          state.current.accountId, state.current.mailbox, msgSummary.uid, att.index
-        );
-        if (res.saved) toast('Saved to ' + res.path);
-      } catch (err) {
-        toast(err.message, true);
-      }
-    });
-    attBar.append(chip);
-  }
-
+  renderAttachmentBar(msg, msgSummary.uid);
   renderBody(msg);
   $('reader-empty').hidden = true;
   $('reader').hidden = false;
   setReaderButtons(true);
   renderMessageList();
+}
+
+/* ---------- attachments ---------- */
+
+async function openAttachment(uid, att) {
+  try {
+    await mailApi.openAttachment(state.current.accountId, state.current.mailbox, uid, att.index, att.filename);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function saveAttachment(uid, att) {
+  try {
+    const res = await mailApi.saveAttachment(state.current.accountId, state.current.mailbox, uid, att.index, att.filename);
+    if (res.saved) toast('Saved to ' + res.path);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+// Small menu at a screen point, built on the shared popover panel.
+function openPointMenu(x, y, items) {
+  const pop = $('addr-pop');
+  pop.textContent = '';
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'dd-option';
+    row.textContent = item.label;
+    row.addEventListener('click', () => {
+      pop.hidden = true;
+      item.action();
+    });
+    pop.append(row);
+  }
+  pop.hidden = false;
+  const popRect = pop.getBoundingClientRect();
+  pop.style.left = Math.min(x, window.innerWidth - popRect.width - 8) + 'px';
+  pop.style.top = Math.min(y, window.innerHeight - popRect.height - 8) + 'px';
+}
+
+// Every part is listed, including images shown in the body: clicking a
+// chip opens it in the default app, the download button saves a copy.
+function renderAttachmentBar(msg, uid) {
+  const attBar = $('attachment-bar');
+  attBar.textContent = '';
+  attBar.hidden = msg.attachments.length === 0;
+  for (const att of msg.attachments) {
+    const isImage = /^image\//.test(att.contentType || '');
+    const chip = document.createElement('div');
+    chip.className = 'attachment-chip';
+
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'attachment-open';
+    open.title = 'Open ' + att.filename;
+    const name = document.createElement('span');
+    name.className = 'attachment-name';
+    name.textContent = att.filename;
+    open.append(Icons.el(isImage ? 'image' : 'paperclip', 12), name);
+    if (att.size) {
+      const size = document.createElement('span');
+      size.className = 'attachment-size';
+      size.textContent = formatSize(att.size);
+      open.append(size);
+    }
+    open.addEventListener('click', () => openAttachment(uid, att));
+
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'attachment-save';
+    save.title = 'Save ' + att.filename;
+    save.setAttribute('aria-label', 'Save ' + att.filename);
+    save.append(Icons.el('download', 13));
+    save.addEventListener('click', () => saveAttachment(uid, att));
+
+    chip.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openPointMenu(e.clientX, e.clientY, [
+        { label: 'Open', action: () => openAttachment(uid, att) },
+        { label: 'Save As…', action: () => saveAttachment(uid, att) }
+      ]);
+    });
+    chip.append(open, save);
+    attBar.append(chip);
+  }
+}
+
+const IMAGE_EXT = { 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' };
+
+function imageNameFor(img, mime) {
+  const ext = IMAGE_EXT[mime] || mime.split('/')[1] || 'png';
+  const alt = (img.getAttribute('alt') || '').trim().replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 60).trim();
+  return (alt || 'image') + '.' + ext;
 }
 
 function renderBody(msg) {
@@ -517,12 +590,62 @@ function renderBody(msg) {
   } else {
     html = `<pre style="white-space:pre-wrap;font-family:system-ui,sans-serif;margin:0">${escapeHtml(msg.text)}</pre>`;
   }
-  // sandbox="" on the iframe blocks all scripts/forms/popups; the page CSP
-  // (inherited by the srcdoc document) additionally blocks remote images.
+  // The iframe sandbox blocks all scripts/forms/popups (allow-same-origin only
+  // lets this page attach the link handler below); the page CSP (inherited by
+  // the srcdoc document) additionally blocks remote images.
   frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8">
     <style>body{margin:14px;font-family:system-ui,sans-serif;color:#111;word-break:break-word}</style>
     </head><body>${html}</body></html>`;
 }
+
+// Links and buttons in a message open in the user's preferred browser;
+// mailto: links open the in-app composer instead.
+$('msg-frame').addEventListener('load', () => {
+  const frame = $('msg-frame');
+  const doc = frame.contentDocument;
+  if (!doc) return;
+  // Pointer events inside the frame never reach this document, so close
+  // open popovers from here too.
+  doc.addEventListener('pointerdown', () => { $('addr-pop').hidden = true; });
+  // Right-click an image in the message to save it.
+  doc.addEventListener('contextmenu', (event) => {
+    const img = event.target.closest && event.target.closest('img');
+    const src = img && img.getAttribute('src');
+    const m = src && /^data:(image\/[\w.+-]+)/.exec(src);
+    if (!m) return;
+    event.preventDefault();
+    const rect = frame.getBoundingClientRect();
+    openPointMenu(rect.left + event.clientX, rect.top + event.clientY, [{
+      label: 'Save Image As…',
+      action: () => mailApi.saveImageData(src, imageNameFor(img, m[1]))
+        .then((res) => { if (res.saved) toast('Saved to ' + res.path); })
+        .catch((err) => toast(err.message, true))
+    }]);
+  });
+  doc.addEventListener('click', (event) => {
+    const link = event.target.closest && event.target.closest('a[href], area[href]');
+    if (!link) return;
+    const href = link.getAttribute('href').trim();
+    if (href.startsWith('#')) return;
+    event.preventDefault();
+    let url;
+    try {
+      url = new URL(href);
+    } catch {
+      return;
+    }
+    if (url.protocol === 'mailto:') {
+      const params = url.searchParams;
+      openCompose({
+        to: decodeURIComponent(url.pathname),
+        subject: params.get('subject') || '',
+        body: params.get('body') || ''
+      });
+    } else if (url.protocol === 'http:' || url.protocol === 'https:') {
+      mailApi.openExternal(url.href).catch((err) => toast(err.message, true));
+    }
+  });
+});
 
 /* ---------- reader actions ---------- */
 
