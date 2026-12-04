@@ -2,7 +2,7 @@
 
 const { ImapFlow } = require('imapflow');
 const { simpleParser } = require('mailparser');
-const { serializeParsed } = require('./parse');
+const { serializeParsed, fallbackName } = require('./parse');
 
 function clientFor(account, credentials) {
   return new ImapFlow({
@@ -212,18 +212,18 @@ function classifyParts(root) {
     const isAttachment = node.disposition === 'attachment';
     if (!isAttachment && node.type === 'text/plain' && !out.plain) { out.plain = part; return; }
     if (!isAttachment && node.type === 'text/html' && !out.html) { out.html = part; return; }
+    let filename = dispParams.filename || params.name;
     const cid = node.id ? String(node.id).replace(/[<>]/g, '') : null;
     if (!isAttachment && cid && /^image\//.test(node.type || '')) {
-      out.images.push({ part, cid, contentType: node.type, size: decodedSize(node) });
+      out.images.push({ part, cid, filename, contentType: node.type, size: decodedSize(node) });
       return;
     }
-    let filename = dispParams.filename || params.name;
     if (!filename && node.type === 'message/rfc822') {
       filename = ((node.envelope && node.envelope.subject) || 'message') + '.eml';
     }
     out.attachments.push({
       part,
-      filename: filename || `attachment-${out.attachments.length + 1}`,
+      filename: filename || fallbackName(node.type, out.attachments.length + 1),
       contentType: node.type || 'application/octet-stream',
       size: decodedSize(node)
     });
@@ -254,11 +254,13 @@ async function fetchMessageByParts(client, uid, bodyStructure) {
   for (const img of parts.images) {
     const wanted = html && html.includes('cid:' + img.cid) && img.size <= INLINE_IMAGE_LIMIT;
     if (!wanted) {
-      attachments.push({ part: img.part, filename: `image-${img.cid}`, contentType: img.contentType, size: img.size });
+      attachments.push({ part: img.part, filename: img.filename, contentType: img.contentType, size: img.size });
       continue;
     }
     const { content } = await downloadPart(client, uid, img.part);
-    attachments.push({ part: img.part, cid: img.cid, contentType: img.contentType, size: content.length, content });
+    attachments.push({
+      part: img.part, cid: img.cid, filename: img.filename, contentType: img.contentType, size: content.length, content
+    });
   }
 
   return serializeParsed({ ...parsed, html, text, attachments });
@@ -291,13 +293,13 @@ async function fetchAttachment(account, credentials, mailbox, uid, index) {
       if (typeof index === 'string') {
         // Bodystructure part id from a part-by-part fetch: download only it.
         const { meta, content } = await downloadPart(client, uid, index);
-        return { filename: meta.filename || `attachment-${index}`, content };
+        return { filename: meta.filename || null, content };
       }
       const { content } = await client.download(String(uid), undefined, { uid: true, chunkSize: CHUNK_SIZE });
       const parsed = await simpleParser(content);
       const att = (parsed.attachments || [])[index];
       if (!att) throw new Error('Attachment not found');
-      return { filename: att.filename || `attachment-${index + 1}`, content: att.content };
+      return { filename: att.filename || null, content: att.content };
     } finally {
       lock.release();
     }
